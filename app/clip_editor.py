@@ -2,10 +2,11 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QSlider, QGroupBox, QFormLayout,
     QLineEdit, QComboBox, QSpinBox, QCheckBox,
-    QDoubleSpinBox, QTimeEdit, QScrollArea, QFrame
+    QDoubleSpinBox, QTimeEdit, QScrollArea, QFrame,
+    QFontComboBox
 )
 from PyQt6.QtCore import Qt, QTime, pyqtSignal
-from PyQt6.QtGui import QFontDatabase
+from PyQt6.QtGui import QFontDatabase, QFont
 
 from app.utils import format_display_time
 
@@ -181,8 +182,8 @@ class ClipEditorWidget(QWidget):
 
         editor_layout.addWidget(title_group)
 
-        # --- Subtitle Position ---
-        sub_pos_group = QGroupBox("💬 Subtitle Position")
+        # --- Subtitle Settings ---
+        sub_pos_group = QGroupBox("💬 Subtitle Settings")
         sub_pos_layout = QFormLayout(sub_pos_group)
 
         self.sub_pos_combo = QComboBox()
@@ -190,12 +191,28 @@ class ClipEditorWidget(QWidget):
         self.sub_pos_combo.currentTextChanged.connect(self._on_sub_pos_changed)
         sub_pos_layout.addRow("Position:", self.sub_pos_combo)
 
+        self.sub_font_combo = QFontComboBox()
+        self.sub_font_combo.setCurrentFont(QFont("Arial"))
+        self.sub_font_combo.currentFontChanged.connect(self._on_sub_font_changed)
+        sub_pos_layout.addRow("Font:", self.sub_font_combo)
+
         self.sub_font_size = QSpinBox()
         self.sub_font_size.setRange(12, 100)
         self.sub_font_size.setValue(32)
         self.sub_font_size.setSuffix(" px")
         self.sub_font_size.valueChanged.connect(self._on_sub_font_size_changed)
         sub_pos_layout.addRow("Font Size:", self.sub_font_size)
+
+        self.sub_bold_check = QCheckBox("Bold")
+        self.sub_bold_check.stateChanged.connect(self._on_sub_bold_changed)
+        sub_pos_layout.addRow("Style:", self.sub_bold_check)
+
+        self.sub_stroke_spin = QSpinBox()
+        self.sub_stroke_spin.setRange(0, 10)
+        self.sub_stroke_spin.setValue(2)
+        self.sub_stroke_spin.setSuffix(" px")
+        self.sub_stroke_spin.valueChanged.connect(self._on_sub_stroke_changed)
+        sub_pos_layout.addRow("Stroke:", self.sub_stroke_spin)
 
         editor_layout.addWidget(sub_pos_group)
 
@@ -279,7 +296,14 @@ class ClipEditorWidget(QWidget):
         if idx >= 0:
             self.sub_pos_combo.setCurrentIndex(idx)
 
+        sub_font = getattr(clip, 'subtitle_font', 'Arial')
+        idx = self.sub_font_combo.findText(sub_font)
+        if idx >= 0:
+            self.sub_font_combo.setCurrentIndex(idx)
+
         self.sub_font_size.setValue(getattr(clip, 'subtitle_font_size', 32))
+        self.sub_bold_check.setChecked(getattr(clip, 'subtitle_bold', False))
+        self.sub_stroke_spin.setValue(getattr(clip, 'subtitle_stroke', 2))
 
         if clip.music_path:
             import os
@@ -363,6 +387,21 @@ class ClipEditorWidget(QWidget):
     def _on_sub_font_size_changed(self, val):
         if self._current_clip and not self._block_signals:
             self._current_clip.subtitle_font_size = val
+            self._emit_update()
+
+    def _on_sub_font_changed(self, font):
+        if self._current_clip and not self._block_signals:
+            self._current_clip.subtitle_font = font.family()
+            self._emit_update()
+
+    def _on_sub_bold_changed(self):
+        if self._current_clip and not self._block_signals:
+            self._current_clip.subtitle_bold = self.sub_bold_check.isChecked()
+            self._emit_update()
+
+    def _on_sub_stroke_changed(self, val):
+        if self._current_clip and not self._block_signals:
+            self._current_clip.subtitle_stroke = val
             self._emit_update()
 
     def _on_preview_clip(self):

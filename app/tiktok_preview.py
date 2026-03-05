@@ -182,8 +182,13 @@ class TikTokPreviewWidget(QWidget):
 
         # Draw subtitle preview
         if clip.subtitles:
+            sub_font_name = getattr(clip, 'subtitle_font', 'Arial')
             sub_font_size = getattr(clip, 'subtitle_font_size', 32)
-            sub_font = QFont(clip.title_font, sub_font_size)
+            sub_bold = getattr(clip, 'subtitle_bold', False)
+            sub_stroke = getattr(clip, 'subtitle_stroke', 2)
+            
+            sub_font = QFont(sub_font_name, sub_font_size)
+            sub_font.setBold(sub_bold)
             painter.setFont(sub_font)
             sample_text = clip.subtitles[0].get("text", "Subtitle preview") if clip.subtitles else ""
 
@@ -199,10 +204,12 @@ class TikTokPreviewWidget(QWidget):
                 sub_rect.setTop(OUT_H - 200)
                 sub_rect.setHeight(60)
 
-            # Stroke
-            painter.setPen(QColor(TITLE_STROKE_COLOR))
-            for dx in [-1, 0, 1]:
-                for dy in [-1, 0, 1]:
+            # Stroke (use configurable stroke width)
+            stroke_color = QColor(TITLE_STROKE_COLOR)
+            pen = QPen(stroke_color, sub_stroke)
+            painter.setPen(pen)
+            for dx in range(-sub_stroke, sub_stroke + 1):
+                for dy in range(-sub_stroke, sub_stroke + 1):
                     if dx == 0 and dy == 0:
                         continue
                     painter.drawText(sub_rect.translated(dx, dy),

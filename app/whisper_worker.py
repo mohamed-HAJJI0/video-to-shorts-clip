@@ -52,16 +52,35 @@ class WhisperWorker(QThread):
             for segment in result.get("segments", []):
                 text = segment["text"].strip()
                 words = text.split()
-                if len(words) > 9:
-                    lines = []
-                    for i in range(0, len(words), 9):
-                        lines.append(" ".join(words[i:i+9]))
-                    text = "\n".join(lines)
-                subtitles.append({
-                    "start": segment["start"],
-                    "end": segment["end"],
-                    "text": text
-                })
+                
+                # Split into 1-2 word chunks with evenly distributed timing
+                seg_start = segment["start"]
+                seg_end = segment["end"]
+                seg_duration = seg_end - seg_start
+                
+                if len(words) == 0:
+                    continue
+                
+                # Create chunks of 1-2 words
+                chunks = []
+                i = 0
+                while i < len(words):
+                    # Take 1 or 2 words (prefer 2 if available)
+                    chunk_size = min(2, len(words) - i)
+                    chunk_text = " ".join(words[i:i+chunk_size])
+                    chunks.append(chunk_text)
+                    i += chunk_size
+                
+                # Distribute timing evenly across chunks
+                chunk_duration = seg_duration / len(chunks)
+                for idx, chunk in enumerate(chunks):
+                    chunk_start = seg_start + (idx * chunk_duration)
+                    chunk_end = chunk_start + chunk_duration
+                    subtitles.append({
+                        "start": chunk_start,
+                        "end": chunk_end,
+                        "text": chunk
+                    })
 
             try:
                 os.remove(audio_path)

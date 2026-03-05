@@ -170,8 +170,11 @@ class ExportWorker(QThread):
             sub_filter = ""
             if clip.subtitles:
                 sub_pos = getattr(clip, 'subtitle_position', 'bottom')
+                sub_font = getattr(clip, 'subtitle_font', 'Arial')
                 sub_font_size = getattr(clip, 'subtitle_font_size', 32)
-                srt_path = self._generate_ass(clip, sub_pos, sub_font_size, W, H)
+                sub_bold = getattr(clip, 'subtitle_bold', False)
+                sub_stroke = getattr(clip, 'subtitle_stroke', 2)
+                srt_path = self._generate_ass(clip, sub_pos, sub_font, sub_font_size, sub_bold, sub_stroke, W, H)
                 if srt_path:
                     escaped_srt = _escape_ffmpeg_path(srt_path)
                     sub_filter = f",ass='{escaped_srt}'"
@@ -314,7 +317,7 @@ class ExportWorker(QThread):
             tb = traceback.format_exc()
             self.error.emit(self.clip.id, f"{str(e)}\n{tb[-300:]}")
 
-    def _generate_ass(self, clip, sub_pos, font_size, play_res_x, play_res_y):
+    def _generate_ass(self, clip, sub_pos, font_name, font_size, bold, stroke, play_res_x, play_res_y):
         """Generate an ASS subtitle file with styling/alignment baked in."""
         path = os.path.join(tempfile.gettempdir(), f"clip_{clip.id}_subs.ass")
 
@@ -329,7 +332,7 @@ class ExportWorker(QThread):
             alignment = 2
             margin_v = 200
 
-        font_name = clip.title_font
+        bold_val = -1 if bold else 0  # ASS: -1=bold, 0=normal
 
         try:
             with open(path, "w", encoding="utf-8") as f:
@@ -350,7 +353,7 @@ class ExportWorker(QThread):
                 f.write(
                     f"Style: Default,{font_name},{font_size},"
                     f"&H00C0C0C0,&H000000FF,&H00404040,&H00000000,"
-                    f"0,0,0,0,100,100,0,0,1,2,0,"
+                    f"{bold_val},0,0,0,100,100,0,0,1,{stroke},0,"
                     f"{alignment},0,0,{margin_v},1\n"
                 )
                 f.write("\n")
@@ -362,18 +365,7 @@ class ExportWorker(QThread):
                 for sub in clip.subtitles:
                     start = self._format_ass_time(sub["start"])
                     end = self._format_ass_time(sub["end"])
-                    text = sub["text"].strip()
-
-                    # Word-wrap: max 9 words per line
-                    words = text.split()
-                    if len(words) > 9:
-                        lines = []
-                        for i in range(0, len(words), 9):
-                            lines.append(" ".join(words[i:i+9]))
-                        text = "\\N".join(lines)
-                    else:
-                        text = text.replace("\n", "\\N")
-
+                    text = sub["text"].strip().replace("\n", "\\N")
                     f.write(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}\n")
 
             return path

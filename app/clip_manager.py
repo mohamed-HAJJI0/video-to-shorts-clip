@@ -28,7 +28,10 @@ class ClipData:
         self.title_italic = False
         self.subtitles = []
         self.subtitle_position = "bottom"  # top, middle, bottom
+        self.subtitle_font = "Arial"
         self.subtitle_font_size = 32
+        self.subtitle_bold = False
+        self.subtitle_stroke = 2
         self.music_path = None
         self.music_volume = 0.5
         self.original_audio_volume = 1.0
@@ -184,7 +187,10 @@ class ClipManagerWidget(QWidget):
         new_clip.title_italic = clip.title_italic
         new_clip.subtitles = [s.copy() for s in clip.subtitles]
         new_clip.subtitle_position = clip.subtitle_position
+        new_clip.subtitle_font = clip.subtitle_font
         new_clip.subtitle_font_size = clip.subtitle_font_size
+        new_clip.subtitle_bold = clip.subtitle_bold
+        new_clip.subtitle_stroke = clip.subtitle_stroke
         new_clip.music_path = clip.music_path
         new_clip.music_volume = clip.music_volume
         new_clip.original_audio_volume = clip.original_audio_volume
