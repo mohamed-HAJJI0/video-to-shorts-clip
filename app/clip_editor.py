@@ -181,6 +181,17 @@ class ClipEditorWidget(QWidget):
 
         editor_layout.addWidget(title_group)
 
+        # --- Subtitle Position ---
+        sub_pos_group = QGroupBox("💬 Subtitle Position")
+        sub_pos_layout = QFormLayout(sub_pos_group)
+
+        self.sub_pos_combo = QComboBox()
+        self.sub_pos_combo.addItems(["Bottom", "Middle", "Top"])
+        self.sub_pos_combo.currentTextChanged.connect(self._on_sub_pos_changed)
+        sub_pos_layout.addRow("Position:", self.sub_pos_combo)
+
+        editor_layout.addWidget(sub_pos_group)
+
         # --- Audio Volume ---
         audio_group = QGroupBox("🔊 Audio")
         audio_layout = QFormLayout(audio_group)
@@ -256,6 +267,11 @@ class ClipEditorWidget(QWidget):
         self.orig_volume.setValue(int(clip.original_audio_volume * 100))
         self.music_vol.setValue(int(clip.music_volume * 100))
 
+        pos_map = {"bottom": "Bottom", "middle": "Middle", "top": "Top"}
+        idx = self.sub_pos_combo.findText(pos_map.get(clip.subtitle_position, "Bottom"))
+        if idx >= 0:
+            self.sub_pos_combo.setCurrentIndex(idx)
+
         if clip.music_path:
             import os
             self.music_label.setText(f"♫ {os.path.basename(clip.music_path)}")
@@ -328,6 +344,11 @@ class ClipEditorWidget(QWidget):
         self.music_vol_label.setText(f"{val}%")
         if self._current_clip and not self._block_signals:
             self._current_clip.music_volume = val / 100.0
+            self._emit_update()
+
+    def _on_sub_pos_changed(self, text):
+        if self._current_clip and not self._block_signals:
+            self._current_clip.subtitle_position = text.lower()
             self._emit_update()
 
     def _on_preview_clip(self):

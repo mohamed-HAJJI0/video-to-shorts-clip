@@ -27,6 +27,7 @@ class ClipData:
         self.title_bold = True
         self.title_italic = False
         self.subtitles = []
+        self.subtitle_position = "bottom"  # top, middle, bottom
         self.music_path = None
         self.music_volume = 0.5
         self.original_audio_volume = 1.0
@@ -69,7 +70,7 @@ class ClipManagerWidget(QWidget):
 
         self.add_btn = QPushButton("+ Add Clip")
         self.add_btn.setObjectName("accent")
-        self.add_btn.clicked.connect(self.add_clip)
+        self.add_btn.clicked.connect(lambda: self.add_clip())
         btn_layout.addWidget(self.add_btn)
 
         self.remove_btn = QPushButton("Remove")
@@ -86,8 +87,8 @@ class ClipManagerWidget(QWidget):
 
     def add_clip(self, start_time=0, end_time=10):
         clip = ClipData()
-        clip.start_time = start_time
-        clip.end_time = end_time
+        clip.start_time = float(start_time) if start_time is not False else 0.0
+        clip.end_time = float(end_time) if end_time is not False else 10.0
         self.clips.append(clip)
 
         item = QListWidgetItem(str(clip))
@@ -181,6 +182,7 @@ class ClipManagerWidget(QWidget):
         new_clip.title_bold = clip.title_bold
         new_clip.title_italic = clip.title_italic
         new_clip.subtitles = [s.copy() for s in clip.subtitles]
+        new_clip.subtitle_position = clip.subtitle_position
         new_clip.music_path = clip.music_path
         new_clip.music_volume = clip.music_volume
         new_clip.original_audio_volume = clip.original_audio_volume

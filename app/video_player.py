@@ -103,10 +103,14 @@ class VideoPlayerWidget(QWidget):
 
     def load_video(self, filepath):
         self.no_video_label.hide()
-        url = QUrl.fromLocalFile(filepath)
+        self._audio_output.setVolume(self.volume_slider.value() / 100.0)
+        url = QUrl.fromLocalFile(os.path.abspath(filepath))
         self._player.setSource(url)
         self._video_loaded = True
-        self._player.pause()
+        # Play briefly then pause so the media pipeline fully initializes audio
+        self._player.play()
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(100, self._player.pause)
 
     def toggle_play(self):
         if not self._video_loaded:

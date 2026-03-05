@@ -2,9 +2,10 @@ import os
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QProgressBar, QScrollArea, QFrame,
-    QFileDialog, QMessageBox, QGroupBox
+    QFileDialog, QMessageBox, QGroupBox, QTextEdit, QSplitter
 )
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QTextCursor
 
 from app.export_engine import ExportWorker
 from app.utils import ensure_dir
@@ -149,6 +150,9 @@ class ExportDashboardWidget(QWidget):
         self.overall_label.hide()
         layout.addWidget(self.overall_label)
 
+        # Splitter: clip cards on top, log on bottom
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -160,7 +164,31 @@ class ExportDashboardWidget(QWidget):
         self.cards_layout.addStretch()
 
         scroll.setWidget(self.cards_container)
-        layout.addWidget(scroll, 1)
+        splitter.addWidget(scroll)
+
+        # Log panel
+        log_widget = QWidget()
+        log_layout = QVBoxLayout(log_widget)
+        log_layout.setContentsMargins(0, 4, 0, 0)
+        log_layout.setSpacing(4)
+
+        log_header = QLabel("📋 Export Log")
+        log_header.setStyleSheet("font-weight: bold; color: #aaa; font-size: 12px; background: transparent;")
+        log_layout.addWidget(log_header)
+
+        self.log_text = QTextEdit()
+        self.log_text.setReadOnly(True)
+        self.log_text.setStyleSheet(
+            "background: #0a0a1a; color: #4ecca3; font-family: Consolas, monospace; "
+            "font-size: 11px; border: 1px solid #0f3460; border-radius: 4px;"
+        )
+        self.log_text.setMaximumHeight(150)
+        log_layout.addWidget(self.log_text)
+
+        splitter.addWidget(log_widget)
+        splitter.setSizes([300, 150])
+
+        layout.addWidget(splitter, 1)
 
     def set_data(self, video_path, clips):
         self._video_path = video_path
@@ -216,6 +244,8 @@ class ExportDashboardWidget(QWidget):
         self.export_btn.setEnabled(False)
         self.cancel_btn.show()
 
+        self.log_text.clear()
+        self.log_text.append("[Export started]")
         self.export_started.emit()
 
         # Start workers sequentially (one at a time to max out GPU)
@@ -230,12 +260,23 @@ class ExportDashboardWidget(QWidget):
         worker.progress.connect(self._on_progress)
         worker.finished.connect(self._on_clip_finished)
         worker.error.connect(self._on_clip_error)
+        worker.log_output.connect(self._on_log)
         self._workers.append(worker)
 
         if clip.id in self._cards:
             self._cards[clip.id].update_progress("Starting...", 1)
 
         worker.start()
+
+    def _on_log(self, clip_id, line):
+        # Find clip name
+        name = f"Clip {clip_id}"
+        for c in self._clips:
+            if c.id == clip_id:
+                name = c.name
+                break
+        self.log_text.append(f"[{name}] {line}")
+        self.log_text.moveCursor(QTextCursor.MoveOperation.End)
 
     def _on_progress(self, clip_id, stage, percent):
         if clip_id in self._cards:
@@ -253,6 +294,8 @@ class ExportDashboardWidget(QWidget):
             self._start_next_worker()
 
     def _on_clip_error(self, clip_id, msg):
+        self.log_text.append(f"[ERROR] Clip {clip_id}: {msg}")
+        self.log_text.moveCursor(QTextCursor.MoveOperation.End)
         if clip_id in self._cards:
             self._cards[clip_id].set_error(msg)
         self._completed += 1
@@ -266,6 +309,8 @@ class ExportDashboardWidget(QWidget):
             self._start_next_worker()
 
     def _on_all_done(self):
+        self.log_text.append("[Export complete]")
+        self.log_text.moveCursor(QTextCursor.MoveOperation.End)
         self.export_btn.setEnabled(True)
         self.cancel_btn.hide()
         self.overall_label.setText(f"✅ All {self._total} clips processed!")

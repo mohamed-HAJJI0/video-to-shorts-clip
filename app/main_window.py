@@ -13,6 +13,7 @@ from app.clip_editor import ClipEditorWidget
 from app.subtitle_editor import SubtitleEditorWidget
 from app.music_manager import MusicManagerWidget
 from app.export_dashboard import ExportDashboardWidget
+from app.tiktok_preview import TikTokPreviewWidget
 from app.styles import DARK_THEME
 from app.utils import get_video_info
 
@@ -70,8 +71,17 @@ class MainWindow(QMainWindow):
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(8)
 
+        # Video player + TikTok preview side by side
+        player_row = QHBoxLayout()
+        player_row.setSpacing(8)
+
         self.video_player = VideoPlayerWidget()
-        center_layout.addWidget(self.video_player, 3)
+        player_row.addWidget(self.video_player, 1)
+
+        self.tiktok_preview = TikTokPreviewWidget()
+        player_row.addWidget(self.tiktok_preview)
+
+        center_layout.addLayout(player_row, 3)
 
         # Tabs below player
         self.tabs = QTabWidget()
@@ -114,6 +124,12 @@ class MainWindow(QMainWindow):
         # Music assigned -> update clip editor display
         self.music_manager.music_assigned.connect(self._on_music_assigned)
 
+        # Subtitle updates -> refresh preview
+        self.subtitle_editor.subtitles_updated.connect(self._on_subtitles_updated)
+
+        # Clip editor updates -> refresh tiktok preview
+        self.clip_editor.clip_updated.connect(self._on_clip_updated_preview)
+
         # Video duration loaded
         self.video_player.duration_loaded.connect(self._on_duration_loaded)
 
@@ -135,6 +151,7 @@ class MainWindow(QMainWindow):
 
         self.video_player.load_video(filepath)
         self.subtitle_editor.set_video_path(filepath)
+        self.tiktok_preview.set_video_path(filepath)
 
         duration = self._video_info.get("duration", 0)
         w = self._video_info.get("width", 0)
@@ -157,11 +174,13 @@ class MainWindow(QMainWindow):
         self.clip_editor.set_clip(clip)
         self.subtitle_editor.set_clip(clip)
         self.music_manager.set_clip(clip)
+        self.tiktok_preview.set_clip(clip)
 
     def _on_clip_removed(self, clip):
         self.clip_editor.set_clip(None)
         self.subtitle_editor.set_clip(None)
         self.music_manager.set_clip(None)
+        self.tiktok_preview.set_clip(None)
         self.export_dashboard.set_data(self._video_path, self.clip_manager.clips)
 
     def _on_clip_updated(self, clip):
@@ -179,6 +198,12 @@ class MainWindow(QMainWindow):
             self.video_player.clear_clip_range()
             self.video_player.seek_to(0)
             self.video_player.play()
+
+    def _on_clip_updated_preview(self, clip):
+        self.tiktok_preview.set_clip(clip)
+
+    def _on_subtitles_updated(self, clip):
+        self.tiktok_preview.set_clip(clip)
 
     def _on_music_assigned(self, path, clip):
         # Refresh clip editor to show music assignment

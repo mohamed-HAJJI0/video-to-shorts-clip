@@ -1,9 +1,16 @@
 import os
+import sys
 import subprocess
 import tempfile
+import traceback
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from app.utils import get_ffmpeg_path
+
+# Windows-specific: hide console window for subprocesses
+_SUBPROCESS_FLAGS = 0
+if sys.platform == "win32":
+    _SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW
 
 
 class WhisperWorker(QThread):
@@ -22,14 +29,16 @@ class WhisperWorker(QThread):
     def run(self):
         try:
             self.progress.emit("Extracting audio from clip...")
-            audio_path = self._extract_audio()
+            audio_path, err_msg = self._extract_audio()
             if not audio_path:
-                self.error.emit("Failed to extract audio from clip.")
+                self.error.emit(f"Failed to extract audio from clip.\n{err_msg}")
                 return
 
             self.progress.emit("Loading Whisper model (this may take a moment)...")
             import whisper
-            self._model = whisper.load_model("base", device="cuda")
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._model = whisper.load_model("base", device=device)
 
             self.progress.emit("Transcribing audio...")
             result = self._model.transcribe(
@@ -55,20 +64,28 @@ class WhisperWorker(QThread):
             self.progress.emit("Done!")
             self.finished.emit(subtitles)
 
-        except ImportError:
+        except ImportError as e:
             self.error.emit(
-                "Whisper is not installed. Please run:\n"
-                "pip install openai-whisper torch torchaudio"
+                f"Whisper is not installed.\n{str(e)}\n"
+                "Please run: pip install openai-whisper torch torchaudio"
             )
         except Exception as e:
-            self.error.emit(f"Transcription failed: {str(e)}")
+            tb = traceback.format_exc()
+            self.error.emit(f"Transcription failed: {str(e)}\n{tb[-300:]}")
 
     def _extract_audio(self):
+        """Extract audio from the video clip. Returns (path, error_msg)."""
+        tmp_path = None
         try:
             tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+            tmp_path = tmp.name
             tmp.close()
+
             ffmpeg = get_ffmpeg_path()
             duration = self.end_time - self.start_time
+            if duration <= 0:
+                return None, "Clip duration is zero or negative."
+
             cmd = [
                 ffmpeg, "-y",
                 "-ss", str(self.start_time),
@@ -76,15 +93,23 @@ class WhisperWorker(QThread):
                 "-i", self.video_path,
                 "-vn", "-acodec", "pcm_s16le",
                 "-ar", "16000", "-ac", "1",
-                tmp.name
+                tmp_path
             ]
-            subprocess.run(
-                cmd, capture_output=True, timeout=120,
-                creationflags=subprocess.CREATE_NO_WINDOW
+
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=120,
+                creationflags=_SUBPROCESS_FLAGS
             )
-            if os.path.getsize(tmp.name) > 0:
-                return tmp.name
-            return None
+
+            if result.returncode != 0:
+                stderr = result.stderr[-500:] if result.stderr else "No error output"
+                return None, f"FFmpeg exited with code {result.returncode}:\n{stderr}"
+
+            if os.path.getsize(tmp_path) > 0:
+                return tmp_path, ""
+
+            return None, "FFmpeg produced an empty audio file."
+        except subprocess.TimeoutExpired:
+            return None, "FFmpeg timed out after 120 seconds."
         except Exception as e:
-            print(f"Audio extraction error: {e}")
-            return None
+            return None, f"Exception: {str(e)}"

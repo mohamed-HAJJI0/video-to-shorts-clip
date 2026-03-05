@@ -1,7 +1,10 @@
 import os
+import sys
 import subprocess
 import tempfile
 import re
+import threading
+import traceback
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from app.utils import get_ffmpeg_path, format_time, check_nvidia_gpu
@@ -10,12 +13,68 @@ from app.styles import (
     SUBTITLE_FONT_COLOR, SUBTITLE_STROKE_COLOR
 )
 
+_SUBPROCESS_FLAGS = 0
+if sys.platform == "win32":
+    _SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW
+
+
+def _escape_ffmpeg_text(text):
+    """Escape special characters for FFmpeg drawtext filter."""
+    text = text.replace("\\", "\\\\")
+    text = text.replace(":", "\\:")
+    text = text.replace("'", "\\'")
+    text = text.replace("%", "%%")
+    return text
+
+
+def _escape_ffmpeg_path(path):
+    """Escape a Windows file path for FFmpeg filter use."""
+    path = path.replace("\\", "/")
+    path = path.replace(":", "\\:")
+    return path
+
+
+def _resolve_font_file(font_name):
+    """Resolve a font name like 'Arial' to its .ttf path on Windows."""
+    fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    # Common mapping of font names to filenames
+    name_map = {
+        "arial": "arial.ttf",
+        "arial bold": "arialbd.ttf",
+        "times new roman": "times.ttf",
+        "courier new": "cour.ttf",
+        "verdana": "verdana.ttf",
+        "tahoma": "tahoma.ttf",
+        "impact": "impact.ttf",
+        "comic sans ms": "comic.ttf",
+        "georgia": "georgia.ttf",
+        "trebuchet ms": "trebuc.ttf",
+        "calibri": "calibri.ttf",
+        "segoe ui": "segoeui.ttf",
+        "consolas": "consola.ttf",
+    }
+    key = font_name.lower().strip()
+    if key in name_map:
+        p = os.path.join(fonts_dir, name_map[key])
+        if os.path.isfile(p):
+            return p
+    # Try exact filename match
+    for f in os.listdir(fonts_dir):
+        if f.lower().startswith(key.replace(" ", "")[:5]) and f.lower().endswith(".ttf"):
+            return os.path.join(fonts_dir, f)
+    # Fallback to arial
+    fallback = os.path.join(fonts_dir, "arial.ttf")
+    if os.path.isfile(fallback):
+        return fallback
+    return None
+
 
 class ExportWorker(QThread):
     """Exports a single clip using FFmpeg with GPU acceleration."""
     progress = pyqtSignal(int, str, float)  # clip_id, stage, percent
     finished = pyqtSignal(int)               # clip_id
     error = pyqtSignal(int, str)             # clip_id, error message
+    log_output = pyqtSignal(int, str)        # clip_id, log line
 
     OUTPUT_WIDTH = 1080
     OUTPUT_HEIGHT = 1920
@@ -44,49 +103,63 @@ class ExportWorker(QThread):
 
             self.progress.emit(clip_id, "Preparing filters...", 0)
 
-            # Build video filter chain
-            vf_parts = []
+            has_music = clip.music_path and os.path.isfile(clip.music_path)
+
+            # Build the full filter_complex graph
+            filter_parts = []
+
+            # Video filter chain: scale -> drawtext -> pad -> subtitles
+            vf_chain = []
 
             # Scale video to fit in TikTok frame
             scale_factor = clip.scale
-            scaled_w = f"iw*{scale_factor}"
-            scaled_h = f"ih*{scale_factor}"
-            vf_parts.append(f"scale={scaled_w}:{scaled_h}")
+            vf_chain.append(f"scale=iw*{scale_factor}:ih*{scale_factor}")
+
+            # Title overlay BEFORE pad — title sits 5px from top of video frame
+            # and moves with the video content when offset/scale changes
+            if clip.title_text:
+                escaped_title = _escape_ffmpeg_text(clip.title_text)
+                font_file = _resolve_font_file(clip.title_font)
+                if font_file:
+                    escaped_fontfile = _escape_ffmpeg_path(font_file)
+                    font_param = f":fontfile='{escaped_fontfile}'"
+                else:
+                    font_param = f":font='{_escape_ffmpeg_text(clip.title_font)}'"
+                vf_chain.append(
+                    f"drawtext=text='{escaped_title}'"
+                    f"{font_param}"
+                    f":fontsize={clip.title_font_size}"
+                    f":fontcolor={TITLE_FONT_COLOR}"
+                    f":borderw=3:bordercolor={TITLE_STROKE_COLOR}"
+                    f":x=(w-text_w)/2:y=5"
+                )
 
             # Pad to 1080x1920 with black background and position offset
             ox = f"({self.OUTPUT_WIDTH}-iw)/2+{clip.offset_x}"
             oy = f"({self.OUTPUT_HEIGHT}-ih)/2+{clip.offset_y}"
-            vf_parts.append(
+            vf_chain.append(
                 f"pad={self.OUTPUT_WIDTH}:{self.OUTPUT_HEIGHT}:{ox}:{oy}:color=black"
             )
 
-            # Title overlay using drawtext
-            if clip.title_text:
-                font_style = ""
-                if clip.title_bold:
-                    font_style += ":bold=1"
-                if clip.title_italic:
-                    font_style += ":italic=1"
-                escaped_title = clip.title_text.replace("'", "'\\''").replace(":", "\\:")
-                escaped_font = clip.title_font.replace(":", "\\:").replace("'", "'\\''")
-                vf_parts.append(
-                    f"drawtext=text='{escaped_title}'"
-                    f":fontfile=''"
-                    f":font='{escaped_font}'"
-                    f":fontsize={clip.title_font_size}"
-                    f":fontcolor={TITLE_FONT_COLOR}"
-                    f":borderw=3:bordercolor={TITLE_STROKE_COLOR}"
-                    f":x=(w-text_w)/2:y=60"
-                    f"{font_style}"
-                )
-
             # Subtitle overlay with fade animation
+            srt_path = None
             if clip.subtitles:
                 srt_path = self._generate_srt(clip)
                 if srt_path:
-                    escaped_srt = srt_path.replace("\\", "/").replace(":", "\\:")
-                    escaped_sub_font = clip.title_font.replace(":", "\\:").replace("'", "'\\''")
-                    vf_parts.append(
+                    escaped_srt = _escape_ffmpeg_path(srt_path)
+                    escaped_sub_font = _escape_ffmpeg_text(clip.title_font)
+                    # ASS Alignment: 2=bottom-center, 5=middle-center, 8=top-center
+                    sub_pos = getattr(clip, 'subtitle_position', 'bottom')
+                    if sub_pos == 'top':
+                        alignment = 8
+                        margin_v = 80
+                    elif sub_pos == 'middle':
+                        alignment = 5
+                        margin_v = 0
+                    else:
+                        alignment = 2
+                        margin_v = 120
+                    vf_chain.append(
                         f"subtitles='{escaped_srt}'"
                         f":force_style='FontName={escaped_sub_font}"
                         f",FontSize=24"
@@ -95,12 +168,11 @@ class ExportWorker(QThread):
                         f",BorderStyle=1"
                         f",Outline=2"
                         f",Shadow=0"
-                        f",Alignment=2"
-                        f",MarginV=120"
-                        f",Fade=200\\,300'"
+                        f",Alignment={alignment}"
+                        f",MarginV={margin_v}'"
                     )
 
-            vf = ",".join(vf_parts)
+            video_filter = ",".join(vf_chain)
 
             # Build FFmpeg command
             safe_name = re.sub(r'[^\w\-.]', '_', clip.name)
@@ -113,29 +185,30 @@ class ExportWorker(QThread):
                 "-i", self.video_path,
             ]
 
-            # Add music input if assigned
-            audio_filter_parts = []
-            if clip.music_path and os.path.isfile(clip.music_path):
+            if has_music:
                 cmd.extend(["-i", clip.music_path])
+
+            # Build filter_complex string combining video and audio
+            fc_parts = []
+
+            # Video pipeline
+            fc_parts.append(f"[0:v]{video_filter}[vout]")
+
+            # Audio pipeline
+            if has_music:
                 orig_vol = clip.original_audio_volume
                 music_vol = clip.music_volume
-                audio_filter_parts.append(
-                    f"[0:a]volume={orig_vol}[a0];"
-                    f"[1:a]volume={music_vol},atrim=0:{duration}[a1];"
-                    f"[a0][a1]amix=inputs=2:duration=first[aout]"
-                )
+                fc_parts.append(f"[0:a]volume={orig_vol}[a0]")
+                fc_parts.append(f"[1:a]volume={music_vol},atrim=0:{duration},asetpts=PTS-STARTPTS[a1]")
+                fc_parts.append(f"[a0][a1]amix=inputs=2:duration=first[aout]")
             else:
                 orig_vol = clip.original_audio_volume
-                if orig_vol != 1.0:
-                    audio_filter_parts.append(f"[0:a]volume={orig_vol}[aout]")
+                fc_parts.append(f"[0:a]volume={orig_vol}[aout]")
 
-            cmd.extend(["-vf", vf])
+            filter_complex = ";".join(fc_parts)
 
-            if audio_filter_parts:
-                af = ";".join(audio_filter_parts)
-                cmd.extend(["-filter_complex", af, "-map", "0:v", "-map", "[aout]"])
-            else:
-                cmd.extend(["-map", "0:v", "-map", "0:a?"])
+            cmd.extend(["-filter_complex", filter_complex])
+            cmd.extend(["-map", "[vout]", "-map", "[aout]"])
 
             # Encoder settings
             if use_nvenc:
@@ -147,7 +220,6 @@ class ExportWorker(QThread):
                     "-b:v", "8M",
                     "-maxrate", "12M",
                     "-bufsize", "16M",
-                    "-gpu", "0",
                 ])
             else:
                 cmd.extend([
@@ -158,7 +230,6 @@ class ExportWorker(QThread):
 
             cmd.extend([
                 "-c:a", "aac", "-b:a", "192k",
-                "-s", f"{self.OUTPUT_WIDTH}x{self.OUTPUT_HEIGHT}",
                 "-r", "30",
                 "-progress", "pipe:1",
                 output_path
@@ -166,18 +237,40 @@ class ExportWorker(QThread):
 
             self.progress.emit(clip_id, "Encoding...", 5)
 
+            # Log the full command for debugging
+            cmd_str = " ".join(f'"{c}"' if " " in c else c for c in cmd)
+            self.log_output.emit(clip_id, f"CMD: {cmd_str}")
+
             process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 universal_newlines=True,
-                creationflags=subprocess.CREATE_NO_WINDOW
+                creationflags=_SUBPROCESS_FLAGS
             )
 
-            # Parse FFmpeg progress
+            # Read stderr in a separate thread to prevent deadlock
+            # (Windows pipe buffer is only 4KB — if it fills, FFmpeg blocks)
+            stderr_lines = []
+
+            def _drain_stderr():
+                try:
+                    for line in process.stderr:
+                        stripped = line.strip()
+                        if stripped:
+                            stderr_lines.append(stripped)
+                            self.log_output.emit(clip_id, f"[ffmpeg] {stripped}")
+                except Exception:
+                    pass
+
+            stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            stderr_thread.start()
+
+            # Parse FFmpeg progress from stdout
             while True:
                 if self._cancelled:
                     process.kill()
+                    stderr_thread.join(timeout=2)
                     self.error.emit(clip_id, "Export cancelled.")
                     return
 
@@ -189,19 +282,21 @@ class ExportWorker(QThread):
                         time_us = int(line.split("=")[1].strip())
                         time_s = time_us / 1_000_000
                         pct = min(95, (time_s / duration) * 100) if duration > 0 else 0
-                        self.progress.emit(clip_id, "Encoding...", pct)
+                        self.progress.emit(clip_id, f"Encoding... {int(pct)}%", pct)
                     except ValueError:
                         pass
 
+            process.wait(timeout=300)
+            stderr_thread.join(timeout=5)
             rc = process.returncode
             if rc != 0:
-                stderr = process.stderr.read()
-                self.error.emit(clip_id, f"FFmpeg error (code {rc}):\n{stderr[-500:]}")
+                err_text = "\n".join(stderr_lines[-20:])
+                self.log_output.emit(clip_id, f"FFmpeg exited with code {rc}")
+                self.error.emit(clip_id, f"FFmpeg error (code {rc}):\n{err_text}")
                 return
 
             # Clean up temp srt
-            if clip.subtitles:
-                srt_path = self._get_srt_path(clip)
+            if srt_path:
                 try:
                     os.remove(srt_path)
                 except Exception:
@@ -211,7 +306,8 @@ class ExportWorker(QThread):
             self.finished.emit(clip_id)
 
         except Exception as e:
-            self.error.emit(self.clip.id, str(e))
+            tb = traceback.format_exc()
+            self.error.emit(self.clip.id, f"{str(e)}\n{tb[-300:]}")
 
     def _generate_srt(self, clip):
         """Generate an SRT subtitle file for the clip."""
@@ -221,7 +317,6 @@ class ExportWorker(QThread):
                 for i, sub in enumerate(clip.subtitles, 1):
                     start = format_time(sub["start"])
                     end = format_time(sub["end"])
-                    # SRT uses comma for milliseconds
                     start = start.replace(".", ",")
                     end = end.replace(".", ",")
                     f.write(f"{i}\n{start} --> {end}\n{sub['text']}\n\n")
