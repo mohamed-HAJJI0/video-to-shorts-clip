@@ -50,10 +50,17 @@ class WhisperWorker(QThread):
 
             subtitles = []
             for segment in result.get("segments", []):
+                text = segment["text"].strip()
+                words = text.split()
+                if len(words) > 9:
+                    lines = []
+                    for i in range(0, len(words), 9):
+                        lines.append(" ".join(words[i:i+9]))
+                    text = "\n".join(lines)
                 subtitles.append({
                     "start": segment["start"],
                     "end": segment["end"],
-                    "text": segment["text"].strip()
+                    "text": text
                 })
 
             try:

@@ -151,14 +151,14 @@ class TikTokPreviewWidget(QWidget):
         vid_y = (OUT_H - scaled_frame.height()) // 2 + clip.offset_y
         painter.drawImage(vid_x, vid_y, scaled_frame)
 
-        # Draw title — 5px from the top edge of the video frame, follows the video
+        # Draw title — ABOVE the video with a small gap
         if clip.title_text:
             font = QFont(clip.title_font, clip.title_font_size)
             font.setBold(clip.title_bold)
             font.setItalic(clip.title_italic)
             painter.setFont(font)
 
-            title_top = vid_y + 5
+            title_top = max(5, vid_y - clip.title_font_size - 10)
             title_rect = canvas.rect()
             title_rect.setTop(title_top)
             title_rect.setHeight(clip.title_font_size + 20)
@@ -182,7 +182,8 @@ class TikTokPreviewWidget(QWidget):
 
         # Draw subtitle preview
         if clip.subtitles:
-            sub_font = QFont(clip.title_font, 24)
+            sub_font_size = getattr(clip, 'subtitle_font_size', 32)
+            sub_font = QFont(clip.title_font, sub_font_size)
             painter.setFont(sub_font)
             sample_text = clip.subtitles[0].get("text", "Subtitle preview") if clip.subtitles else ""
 

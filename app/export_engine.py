@@ -150,12 +150,12 @@ class ExportWorker(QThread):
                     font_param = f":fontfile='{escaped_fontfile}'"
                 else:
                     font_param = f":font='{_escape_ffmpeg_text(clip.title_font)}'"
-                # Title y position matches preview exactly:
-                # preview: title_top = vid_y + 5
-                # where vid_y = (H - scaled_h) / 2 + offset_y
-                # scaled_h = src_h * scale_factor
+                # Title y position: ABOVE the video with a small gap
+                # vid_y = (H - scaled_h) / 2 + offset_y  (top edge of video)
+                # title_y = vid_y - font_size - 10  (above with 10px gap)
                 scaled_h = int(src_h * scale_factor)
-                title_y = max(0, (H - scaled_h) // 2 + clip.offset_y + 5)
+                vid_y = (H - scaled_h) // 2 + clip.offset_y
+                title_y = max(0, vid_y - clip.title_font_size - 10)
                 title_filter = (
                     f",drawtext=text='{escaped_title}'"
                     f"{font_param}"
@@ -165,44 +165,16 @@ class ExportWorker(QThread):
                     f":x=(w-text_w)/2:y={title_y}"
                 )
 
-            # 5) Subtitle overlay — drawn on the final 1080x1920 canvas
-            # Preview uses QFont(font, 24) in point size on a 1080x1920 canvas.
-            # ASS FontSize is in script pixels. To match Qt's point-size rendering on a
-            # 1920-high canvas, we need a smaller ASS FontSize value.
-            # Qt point size 24 at ~96 DPI ≈ 32px. On a 1920px canvas this is small text.
-            # ASS default PlayResY=288, and FontSize is scaled: rendered = FontSize * video_h / PlayResY
-            # So to get 32px on 1920: FontSize = 32 * 288 / 1920 ≈ 4.8 → too small.
-            # But with explicit PlayResY=1920: FontSize=32 gives 32px. Use that.
+            # 5) Subtitle overlay — use a full ASS file so alignment is baked in
+            # (SRT + force_style doesn't reliably override alignment/position)
             sub_filter = ""
             if clip.subtitles:
-                srt_path = self._generate_srt(clip)
+                sub_pos = getattr(clip, 'subtitle_position', 'bottom')
+                sub_font_size = getattr(clip, 'subtitle_font_size', 32)
+                srt_path = self._generate_ass(clip, sub_pos, sub_font_size, W, H)
                 if srt_path:
                     escaped_srt = _escape_ffmpeg_path(srt_path)
-                    escaped_sub_font = _escape_ffmpeg_text(clip.title_font)
-                    sub_pos = getattr(clip, 'subtitle_position', 'bottom')
-                    if sub_pos == 'top':
-                        alignment = 8
-                        margin_v = 80
-                    elif sub_pos == 'middle':
-                        alignment = 5
-                        margin_v = 30
-                    else:
-                        alignment = 2
-                        margin_v = 200
-                    sub_filter = (
-                        f",subtitles='{escaped_srt}'"
-                        f":force_style='FontName={escaped_sub_font}"
-                        f",FontSize=32"
-                        f",PrimaryColour=&HC0C0C0"
-                        f",OutlineColour=&H404040"
-                        f",BorderStyle=1"
-                        f",Outline=2"
-                        f",Shadow=0"
-                        f",Alignment={alignment}"
-                        f",MarginV={margin_v}"
-                        f",PlayResX={W}"
-                        f",PlayResY={H}'"
-                    )
+                    sub_filter = f",ass='{escaped_srt}'"
 
             # Build FFmpeg command
             safe_name = re.sub(r'[^\w\-.]', '_', clip.name)
@@ -342,21 +314,78 @@ class ExportWorker(QThread):
             tb = traceback.format_exc()
             self.error.emit(self.clip.id, f"{str(e)}\n{tb[-300:]}")
 
-    def _generate_srt(self, clip):
-        """Generate an SRT subtitle file for the clip."""
-        path = self._get_srt_path(clip)
+    def _generate_ass(self, clip, sub_pos, font_size, play_res_x, play_res_y):
+        """Generate an ASS subtitle file with styling/alignment baked in."""
+        path = os.path.join(tempfile.gettempdir(), f"clip_{clip.id}_subs.ass")
+
+        # ASS Alignment: 2=bottom-center, 5=middle-center, 8=top-center
+        if sub_pos == 'top':
+            alignment = 8
+            margin_v = 80
+        elif sub_pos == 'middle':
+            alignment = 5
+            margin_v = 30
+        else:
+            alignment = 2
+            margin_v = 200
+
+        font_name = clip.title_font
+
         try:
             with open(path, "w", encoding="utf-8") as f:
-                for i, sub in enumerate(clip.subtitles, 1):
-                    start = format_time(sub["start"])
-                    end = format_time(sub["end"])
-                    start = start.replace(".", ",")
-                    end = end.replace(".", ",")
-                    f.write(f"{i}\n{start} --> {end}\n{sub['text']}\n\n")
+                # ASS header
+                f.write("[Script Info]\n")
+                f.write(f"PlayResX: {play_res_x}\n")
+                f.write(f"PlayResY: {play_res_y}\n")
+                f.write("ScriptType: v4.00+\n")
+                f.write("WrapStyle: 0\n")
+                f.write("\n")
+
+                # Styles
+                f.write("[V4+ Styles]\n")
+                f.write("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+                        "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+                        "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                        "Alignment, MarginL, MarginR, MarginV, Encoding\n")
+                f.write(
+                    f"Style: Default,{font_name},{font_size},"
+                    f"&H00C0C0C0,&H000000FF,&H00404040,&H00000000,"
+                    f"0,0,0,0,100,100,0,0,1,2,0,"
+                    f"{alignment},0,0,{margin_v},1\n"
+                )
+                f.write("\n")
+
+                # Events
+                f.write("[Events]\n")
+                f.write("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+
+                for sub in clip.subtitles:
+                    start = self._format_ass_time(sub["start"])
+                    end = self._format_ass_time(sub["end"])
+                    text = sub["text"].strip()
+
+                    # Word-wrap: max 9 words per line
+                    words = text.split()
+                    if len(words) > 9:
+                        lines = []
+                        for i in range(0, len(words), 9):
+                            lines.append(" ".join(words[i:i+9]))
+                        text = "\\N".join(lines)
+                    else:
+                        text = text.replace("\n", "\\N")
+
+                    f.write(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}\n")
+
             return path
         except Exception as e:
-            print(f"SRT generation error: {e}")
+            print(f"ASS generation error: {e}")
             return None
 
-    def _get_srt_path(self, clip):
-        return os.path.join(tempfile.gettempdir(), f"clip_{clip.id}_subs.srt")
+    @staticmethod
+    def _format_ass_time(seconds):
+        """Format seconds to ASS time: H:MM:SS.cc"""
+        h = int(seconds // 3600)
+        m = int((seconds % 3600) // 60)
+        s = seconds % 60
+        cs = int((s - int(s)) * 100)
+        return f"{h}:{m:02d}:{int(s):02d}.{cs:02d}"

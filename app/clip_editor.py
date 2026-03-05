@@ -190,6 +190,13 @@ class ClipEditorWidget(QWidget):
         self.sub_pos_combo.currentTextChanged.connect(self._on_sub_pos_changed)
         sub_pos_layout.addRow("Position:", self.sub_pos_combo)
 
+        self.sub_font_size = QSpinBox()
+        self.sub_font_size.setRange(12, 100)
+        self.sub_font_size.setValue(32)
+        self.sub_font_size.setSuffix(" px")
+        self.sub_font_size.valueChanged.connect(self._on_sub_font_size_changed)
+        sub_pos_layout.addRow("Font Size:", self.sub_font_size)
+
         editor_layout.addWidget(sub_pos_group)
 
         # --- Audio Volume ---
@@ -272,6 +279,8 @@ class ClipEditorWidget(QWidget):
         if idx >= 0:
             self.sub_pos_combo.setCurrentIndex(idx)
 
+        self.sub_font_size.setValue(getattr(clip, 'subtitle_font_size', 32))
+
         if clip.music_path:
             import os
             self.music_label.setText(f"♫ {os.path.basename(clip.music_path)}")
@@ -349,6 +358,11 @@ class ClipEditorWidget(QWidget):
     def _on_sub_pos_changed(self, text):
         if self._current_clip and not self._block_signals:
             self._current_clip.subtitle_position = text.lower()
+            self._emit_update()
+
+    def _on_sub_font_size_changed(self, val):
+        if self._current_clip and not self._block_signals:
+            self._current_clip.subtitle_font_size = val
             self._emit_update()
 
     def _on_preview_clip(self):
