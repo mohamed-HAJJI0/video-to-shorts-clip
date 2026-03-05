@@ -156,12 +156,17 @@ class ExportWorker(QThread):
                 scaled_h = int(src_h * scale_factor)
                 vid_y = (H - scaled_h) // 2 + clip.offset_y
                 title_y = max(0, vid_y - clip.title_font_size - 10)
+                
+                # Use custom colors or defaults
+                title_font_color = getattr(clip, 'title_font_color', TITLE_FONT_COLOR)
+                title_stroke_color = getattr(clip, 'title_stroke_color', TITLE_STROKE_COLOR)
+                
                 title_filter = (
                     f",drawtext=text='{escaped_title}'"
                     f"{font_param}"
                     f":fontsize={clip.title_font_size}"
-                    f":fontcolor={TITLE_FONT_COLOR}"
-                    f":borderw=3:bordercolor={TITLE_STROKE_COLOR}"
+                    f":fontcolor={title_font_color}"
+                    f":borderw=3:bordercolor={title_stroke_color}"
                     f":x=(w-text_w)/2:y={title_y}"
                 )
 
@@ -174,7 +179,10 @@ class ExportWorker(QThread):
                 sub_font_size = getattr(clip, 'subtitle_font_size', 32)
                 sub_bold = getattr(clip, 'subtitle_bold', False)
                 sub_stroke = getattr(clip, 'subtitle_stroke', 2)
-                srt_path = self._generate_ass(clip, sub_pos, sub_font, sub_font_size, sub_bold, sub_stroke, W, H)
+                sub_font_color = getattr(clip, 'subtitle_font_color', '#C0C0C0')
+                sub_stroke_color = getattr(clip, 'subtitle_stroke_color', '#404040')
+                srt_path = self._generate_ass(clip, sub_pos, sub_font, sub_font_size, sub_bold, sub_stroke, 
+                                              sub_font_color, sub_stroke_color, W, H)
                 if srt_path:
                     escaped_srt = _escape_ffmpeg_path(srt_path)
                     sub_filter = f",ass='{escaped_srt}'"
@@ -317,7 +325,8 @@ class ExportWorker(QThread):
             tb = traceback.format_exc()
             self.error.emit(self.clip.id, f"{str(e)}\n{tb[-300:]}")
 
-    def _generate_ass(self, clip, sub_pos, font_name, font_size, bold, stroke, play_res_x, play_res_y):
+    def _generate_ass(self, clip, sub_pos, font_name, font_size, bold, stroke, 
+                      font_color, stroke_color, play_res_x, play_res_y):
         """Generate an ASS subtitle file with styling/alignment baked in."""
         path = os.path.join(tempfile.gettempdir(), f"clip_{clip.id}_subs.ass")
 
@@ -333,6 +342,15 @@ class ExportWorker(QThread):
             margin_v = 200
 
         bold_val = -1 if bold else 0  # ASS: -1=bold, 0=normal
+        
+        # Convert hex colors to ASS BGR format (&HAABBGGRR)
+        def hex_to_ass(hex_color):
+            hex_color = hex_color.lstrip('#')
+            r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+            return f"&H00{b:02X}{g:02X}{r:02X}"
+        
+        primary_color = hex_to_ass(font_color)
+        outline_color = hex_to_ass(stroke_color)
 
         try:
             with open(path, "w", encoding="utf-8") as f:
@@ -352,7 +370,7 @@ class ExportWorker(QThread):
                         "Alignment, MarginL, MarginR, MarginV, Encoding\n")
                 f.write(
                     f"Style: Default,{font_name},{font_size},"
-                    f"&H00C0C0C0,&H000000FF,&H00404040,&H00000000,"
+                    f"{primary_color},&H000000FF,{outline_color},&H00000000,"
                     f"{bold_val},0,0,0,100,100,0,0,1,{stroke},0,"
                     f"{alignment},0,0,{margin_v},1\n"
                 )

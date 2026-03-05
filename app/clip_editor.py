@@ -3,10 +3,10 @@ from PyQt6.QtWidgets import (
     QPushButton, QSlider, QGroupBox, QFormLayout,
     QLineEdit, QComboBox, QSpinBox, QCheckBox,
     QDoubleSpinBox, QTimeEdit, QScrollArea, QFrame,
-    QFontComboBox
+    QFontComboBox, QColorDialog
 )
 from PyQt6.QtCore import Qt, QTime, pyqtSignal
-from PyQt6.QtGui import QFontDatabase, QFont
+from PyQt6.QtGui import QFontDatabase, QFont, QColor
 
 from app.utils import format_display_time
 
@@ -180,6 +180,17 @@ class ClipEditorWidget(QWidget):
         style_row.addStretch()
         title_layout.addRow("Style:", style_row)
 
+        # Title color pickers
+        self.title_font_color_btn = QPushButton()
+        self.title_font_color_btn.setFixedSize(80, 25)
+        self.title_font_color_btn.clicked.connect(self._on_title_font_color_clicked)
+        title_layout.addRow("Font Color:", self.title_font_color_btn)
+
+        self.title_stroke_color_btn = QPushButton()
+        self.title_stroke_color_btn.setFixedSize(80, 25)
+        self.title_stroke_color_btn.clicked.connect(self._on_title_stroke_color_clicked)
+        title_layout.addRow("Stroke Color:", self.title_stroke_color_btn)
+
         editor_layout.addWidget(title_group)
 
         # --- Subtitle Settings ---
@@ -191,9 +202,13 @@ class ClipEditorWidget(QWidget):
         self.sub_pos_combo.currentTextChanged.connect(self._on_sub_pos_changed)
         sub_pos_layout.addRow("Position:", self.sub_pos_combo)
 
-        self.sub_font_combo = QFontComboBox()
-        self.sub_font_combo.setCurrentFont(QFont("Arial"))
-        self.sub_font_combo.currentFontChanged.connect(self._on_sub_font_changed)
+        self.sub_font_combo = QComboBox()
+        sub_families = QFontDatabase.families()
+        self.sub_font_combo.addItems(sub_families)
+        idx = self.sub_font_combo.findText("Arial")
+        if idx >= 0:
+            self.sub_font_combo.setCurrentIndex(idx)
+        self.sub_font_combo.currentTextChanged.connect(self._on_sub_font_changed)
         sub_pos_layout.addRow("Font:", self.sub_font_combo)
 
         self.sub_font_size = QSpinBox()
@@ -213,6 +228,17 @@ class ClipEditorWidget(QWidget):
         self.sub_stroke_spin.setSuffix(" px")
         self.sub_stroke_spin.valueChanged.connect(self._on_sub_stroke_changed)
         sub_pos_layout.addRow("Stroke:", self.sub_stroke_spin)
+
+        # Subtitle color pickers
+        self.sub_font_color_btn = QPushButton()
+        self.sub_font_color_btn.setFixedSize(80, 25)
+        self.sub_font_color_btn.clicked.connect(self._on_sub_font_color_clicked)
+        sub_pos_layout.addRow("Font Color:", self.sub_font_color_btn)
+
+        self.sub_stroke_color_btn = QPushButton()
+        self.sub_stroke_color_btn.setFixedSize(80, 25)
+        self.sub_stroke_color_btn.clicked.connect(self._on_sub_stroke_color_clicked)
+        sub_pos_layout.addRow("Stroke Color:", self.sub_stroke_color_btn)
 
         editor_layout.addWidget(sub_pos_group)
 
@@ -287,6 +313,12 @@ class ClipEditorWidget(QWidget):
         self.font_size.setValue(clip.title_font_size)
         self.bold_check.setChecked(clip.title_bold)
         self.italic_check.setChecked(clip.title_italic)
+        
+        # Set title color buttons
+        title_font_color = getattr(clip, 'title_font_color', '#C0C0C0')
+        self.title_font_color_btn.setStyleSheet(f"background-color: {title_font_color};")
+        title_stroke_color = getattr(clip, 'title_stroke_color', '#404040')
+        self.title_stroke_color_btn.setStyleSheet(f"background-color: {title_stroke_color};")
 
         self.orig_volume.setValue(int(clip.original_audio_volume * 100))
         self.music_vol.setValue(int(clip.music_volume * 100))
@@ -304,6 +336,12 @@ class ClipEditorWidget(QWidget):
         self.sub_font_size.setValue(getattr(clip, 'subtitle_font_size', 32))
         self.sub_bold_check.setChecked(getattr(clip, 'subtitle_bold', False))
         self.sub_stroke_spin.setValue(getattr(clip, 'subtitle_stroke', 2))
+        
+        # Set subtitle color buttons
+        sub_font_color = getattr(clip, 'subtitle_font_color', '#C0C0C0')
+        self.sub_font_color_btn.setStyleSheet(f"background-color: {sub_font_color};")
+        sub_stroke_color = getattr(clip, 'subtitle_stroke_color', '#404040')
+        self.sub_stroke_color_btn.setStyleSheet(f"background-color: {sub_stroke_color};")
 
         if clip.music_path:
             import os
@@ -389,9 +427,9 @@ class ClipEditorWidget(QWidget):
             self._current_clip.subtitle_font_size = val
             self._emit_update()
 
-    def _on_sub_font_changed(self, font):
+    def _on_sub_font_changed(self, text):
         if self._current_clip and not self._block_signals:
-            self._current_clip.subtitle_font = font.family()
+            self._current_clip.subtitle_font = text
             self._emit_update()
 
     def _on_sub_bold_changed(self):
@@ -403,6 +441,42 @@ class ClipEditorWidget(QWidget):
         if self._current_clip and not self._block_signals:
             self._current_clip.subtitle_stroke = val
             self._emit_update()
+
+    def _on_title_font_color_clicked(self):
+        if self._current_clip:
+            current_color = QColor(getattr(self._current_clip, 'title_font_color', '#C0C0C0'))
+            color = QColorDialog.getColor(current_color, self, "Select Title Font Color")
+            if color.isValid():
+                self._current_clip.title_font_color = color.name()
+                self.title_font_color_btn.setStyleSheet(f"background-color: {color.name()};")
+                self._emit_update()
+
+    def _on_title_stroke_color_clicked(self):
+        if self._current_clip:
+            current_color = QColor(getattr(self._current_clip, 'title_stroke_color', '#404040'))
+            color = QColorDialog.getColor(current_color, self, "Select Title Stroke Color")
+            if color.isValid():
+                self._current_clip.title_stroke_color = color.name()
+                self.title_stroke_color_btn.setStyleSheet(f"background-color: {color.name()};")
+                self._emit_update()
+
+    def _on_sub_font_color_clicked(self):
+        if self._current_clip:
+            current_color = QColor(getattr(self._current_clip, 'subtitle_font_color', '#C0C0C0'))
+            color = QColorDialog.getColor(current_color, self, "Select Subtitle Font Color")
+            if color.isValid():
+                self._current_clip.subtitle_font_color = color.name()
+                self.sub_font_color_btn.setStyleSheet(f"background-color: {color.name()};")
+                self._emit_update()
+
+    def _on_sub_stroke_color_clicked(self):
+        if self._current_clip:
+            current_color = QColor(getattr(self._current_clip, 'subtitle_stroke_color', '#404040'))
+            color = QColorDialog.getColor(current_color, self, "Select Subtitle Stroke Color")
+            if color.isValid():
+                self._current_clip.subtitle_stroke_color = color.name()
+                self.sub_stroke_color_btn.setStyleSheet(f"background-color: {color.name()};")
+                self._emit_update()
 
     def _on_preview_clip(self):
         if self._current_clip:

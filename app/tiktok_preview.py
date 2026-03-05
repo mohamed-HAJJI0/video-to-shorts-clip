@@ -163,8 +163,12 @@ class TikTokPreviewWidget(QWidget):
             title_rect.setTop(title_top)
             title_rect.setHeight(clip.title_font_size + 20)
 
-            # Draw stroke (dark gray outline)
-            stroke_color = QColor(TITLE_STROKE_COLOR)
+            # Use custom colors or defaults
+            title_font_color = getattr(clip, 'title_font_color', TITLE_FONT_COLOR)
+            title_stroke_color = getattr(clip, 'title_stroke_color', TITLE_STROKE_COLOR)
+
+            # Draw stroke (outline)
+            stroke_color = QColor(title_stroke_color)
             pen = QPen(stroke_color, 4)
             painter.setPen(pen)
             for dx in [-2, 0, 2]:
@@ -175,8 +179,8 @@ class TikTokPreviewWidget(QWidget):
                     painter.drawText(shifted, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                                      clip.title_text)
 
-            # Draw text (light gray fill)
-            painter.setPen(QColor(TITLE_FONT_COLOR))
+            # Draw text (fill)
+            painter.setPen(QColor(title_font_color))
             painter.drawText(title_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                              clip.title_text)
 
@@ -204,8 +208,12 @@ class TikTokPreviewWidget(QWidget):
                 sub_rect.setTop(OUT_H - 200)
                 sub_rect.setHeight(60)
 
+            # Use custom colors or defaults
+            sub_font_color = getattr(clip, 'subtitle_font_color', '#C0C0C0')
+            sub_stroke_color = getattr(clip, 'subtitle_stroke_color', '#404040')
+
             # Stroke (use configurable stroke width)
-            stroke_color = QColor(TITLE_STROKE_COLOR)
+            stroke_color = QColor(sub_stroke_color)
             pen = QPen(stroke_color, sub_stroke)
             painter.setPen(pen)
             for dx in range(-sub_stroke, sub_stroke + 1):
@@ -215,7 +223,7 @@ class TikTokPreviewWidget(QWidget):
                     painter.drawText(sub_rect.translated(dx, dy),
                                      Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                                      sample_text)
-            painter.setPen(QColor(TITLE_FONT_COLOR))
+            painter.setPen(QColor(sub_font_color))
             painter.drawText(sub_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                              sample_text)
 
