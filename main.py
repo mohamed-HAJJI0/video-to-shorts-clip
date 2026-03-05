@@ -4,6 +4,12 @@ import os
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# Import torch BEFORE PyQt6 to avoid DLL conflict (c10.dll fails if PyQt6 loads first)
+try:
+    import torch
+except ImportError:
+    pass
+
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont

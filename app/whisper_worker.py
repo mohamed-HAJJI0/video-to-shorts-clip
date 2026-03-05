@@ -35,9 +35,21 @@ class WhisperWorker(QThread):
                 return
 
             self.progress.emit("Loading Whisper model (this may take a moment)...")
-            import whisper
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+            try:
+                import whisper
+                import torch
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+            except Exception as e:
+                self.error.emit(
+                    f"Failed to load PyTorch/Whisper.\n{str(e)}\n\n"
+                    "This is likely a DLL issue. Try:\n"
+                    "1. pip uninstall torch torchaudio -y\n"
+                    "2. pip install torch torchaudio\n\n"
+                    "Or use CPU-only version:\n"
+                    "pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu"
+                )
+                return
+            
             self._model = whisper.load_model("base", device=device)
 
             self.progress.emit("Transcribing audio...")
