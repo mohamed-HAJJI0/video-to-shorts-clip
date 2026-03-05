@@ -7,7 +7,7 @@ import threading
 import traceback
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from app.utils import get_ffmpeg_path, format_time, check_nvidia_gpu
+from app.utils import get_ffmpeg_path, format_time, check_nvidia_gpu, get_video_info
 from app.styles import (
     TITLE_FONT_COLOR, TITLE_STROKE_COLOR,
     SUBTITLE_FONT_COLOR, SUBTITLE_STROKE_COLOR
@@ -103,20 +103,45 @@ class ExportWorker(QThread):
 
             self.progress.emit(clip_id, "Preparing filters...", 0)
 
+            # Probe source video dimensions for accurate positioning
+            vid_info = get_video_info(self.video_path)
+            src_w = vid_info.get('width', 1920)
+            src_h = vid_info.get('height', 1080)
+
             has_music = clip.music_path and os.path.isfile(clip.music_path)
 
             # Build the full filter_complex graph
-            filter_parts = []
+            # Strategy: Match the preview exactly by using overlay on a black canvas.
+            # The preview (QPainter) scales the video, places it centered+offset on a
+            # 1080x1920 black canvas, and naturally clips anything outside the canvas.
+            # We replicate this with: black background -> scale video -> overlay -> crop.
 
-            # Video filter chain: scale -> drawtext -> pad -> subtitles
-            vf_chain = []
-
-            # Scale video to fit in TikTok frame
+            srt_path = None
             scale_factor = clip.scale
-            vf_chain.append(f"scale=iw*{scale_factor}:ih*{scale_factor}")
+            W = self.OUTPUT_WIDTH   # 1080
+            H = self.OUTPUT_HEIGHT  # 1920
 
-            # Title overlay BEFORE pad — title sits 5px from top of video frame
-            # and moves with the video content when offset/scale changes
+            # Calculate overlay position (matching preview: center + offset)
+            # overlay x = (W - scaled_w) / 2 + offset_x  (can be negative = video overflows left)
+            # overlay y = (H - scaled_h) / 2 + offset_y  (can be negative = video overflows top)
+            # In FFmpeg overlay filter, these are computed dynamically with overlay_w/overlay_h.
+            ox = f"({W}-overlay_w)/2+{clip.offset_x}"
+            oy = f"({H}-overlay_h)/2+{clip.offset_y}"
+
+            # Build filter_complex parts for video
+            # 1) Scale the input video by the user's factor (can exceed canvas size — that's fine)
+            vid_filters = [f"scale=iw*{scale_factor}:ih*{scale_factor}"]
+
+            # 2) Create black background canvas at output resolution
+            bg_filter = f"color=black:s={W}x{H}:r=30:d={clip.end_time - clip.start_time}"
+
+            # 3) Compose: overlay scaled video onto black canvas (overflow is naturally cropped)
+            # Then crop to exact output size to guarantee dimensions
+            overlay_filter = f"overlay={ox}:{oy}:shortest=1,crop={W}:{H}:0:0"
+
+            # 4) Title overlay — drawn on the final canvas at the correct absolute position
+            # Preview puts title at: x=centered, y=vid_y+5  where vid_y=(H-scaled_h)/2+offset_y
+            title_filter = ""
             if clip.title_text:
                 escaped_title = _escape_ffmpeg_text(clip.title_text)
                 font_file = _resolve_font_file(clip.title_font)
@@ -125,54 +150,59 @@ class ExportWorker(QThread):
                     font_param = f":fontfile='{escaped_fontfile}'"
                 else:
                     font_param = f":font='{_escape_ffmpeg_text(clip.title_font)}'"
-                vf_chain.append(
-                    f"drawtext=text='{escaped_title}'"
+                # Title y position matches preview exactly:
+                # preview: title_top = vid_y + 5
+                # where vid_y = (H - scaled_h) / 2 + offset_y
+                # scaled_h = src_h * scale_factor
+                scaled_h = int(src_h * scale_factor)
+                title_y = max(0, (H - scaled_h) // 2 + clip.offset_y + 5)
+                title_filter = (
+                    f",drawtext=text='{escaped_title}'"
                     f"{font_param}"
                     f":fontsize={clip.title_font_size}"
                     f":fontcolor={TITLE_FONT_COLOR}"
                     f":borderw=3:bordercolor={TITLE_STROKE_COLOR}"
-                    f":x=(w-text_w)/2:y=5"
+                    f":x=(w-text_w)/2:y={title_y}"
                 )
 
-            # Pad to 1080x1920 with black background and position offset
-            ox = f"({self.OUTPUT_WIDTH}-iw)/2+{clip.offset_x}"
-            oy = f"({self.OUTPUT_HEIGHT}-ih)/2+{clip.offset_y}"
-            vf_chain.append(
-                f"pad={self.OUTPUT_WIDTH}:{self.OUTPUT_HEIGHT}:{ox}:{oy}:color=black"
-            )
-
-            # Subtitle overlay with fade animation
-            srt_path = None
+            # 5) Subtitle overlay — drawn on the final 1080x1920 canvas
+            # Preview uses QFont(font, 24) in point size on a 1080x1920 canvas.
+            # ASS FontSize is in script pixels. To match Qt's point-size rendering on a
+            # 1920-high canvas, we need a smaller ASS FontSize value.
+            # Qt point size 24 at ~96 DPI ≈ 32px. On a 1920px canvas this is small text.
+            # ASS default PlayResY=288, and FontSize is scaled: rendered = FontSize * video_h / PlayResY
+            # So to get 32px on 1920: FontSize = 32 * 288 / 1920 ≈ 4.8 → too small.
+            # But with explicit PlayResY=1920: FontSize=32 gives 32px. Use that.
+            sub_filter = ""
             if clip.subtitles:
                 srt_path = self._generate_srt(clip)
                 if srt_path:
                     escaped_srt = _escape_ffmpeg_path(srt_path)
                     escaped_sub_font = _escape_ffmpeg_text(clip.title_font)
-                    # ASS Alignment: 2=bottom-center, 5=middle-center, 8=top-center
                     sub_pos = getattr(clip, 'subtitle_position', 'bottom')
                     if sub_pos == 'top':
                         alignment = 8
                         margin_v = 80
                     elif sub_pos == 'middle':
                         alignment = 5
-                        margin_v = 0
+                        margin_v = 30
                     else:
                         alignment = 2
-                        margin_v = 120
-                    vf_chain.append(
-                        f"subtitles='{escaped_srt}'"
+                        margin_v = 200
+                    sub_filter = (
+                        f",subtitles='{escaped_srt}'"
                         f":force_style='FontName={escaped_sub_font}"
-                        f",FontSize=24"
+                        f",FontSize=32"
                         f",PrimaryColour=&HC0C0C0"
                         f",OutlineColour=&H404040"
                         f",BorderStyle=1"
                         f",Outline=2"
                         f",Shadow=0"
                         f",Alignment={alignment}"
-                        f",MarginV={margin_v}'"
+                        f",MarginV={margin_v}"
+                        f",PlayResX={W}"
+                        f",PlayResY={H}'"
                     )
-
-            video_filter = ",".join(vf_chain)
 
             # Build FFmpeg command
             safe_name = re.sub(r'[^\w\-.]', '_', clip.name)
@@ -183,6 +213,7 @@ class ExportWorker(QThread):
                 "-ss", str(clip.start_time),
                 "-t", str(duration),
                 "-i", self.video_path,
+                "-f", "lavfi", "-i", bg_filter,
             ]
 
             if has_music:
@@ -191,15 +222,17 @@ class ExportWorker(QThread):
             # Build filter_complex string combining video and audio
             fc_parts = []
 
-            # Video pipeline
-            fc_parts.append(f"[0:v]{video_filter}[vout]")
+            # Video pipeline: scale input -> overlay on black bg -> title -> subtitles
+            vid_chain = ",".join(vid_filters)
+            fc_parts.append(f"[0:v]{vid_chain}[scaled]")
+            fc_parts.append(f"[1:v][scaled]{overlay_filter}{title_filter}{sub_filter}[vout]")
 
-            # Audio pipeline
+            # Audio pipeline (music is input [2] because [1] is the black background)
             if has_music:
                 orig_vol = clip.original_audio_volume
                 music_vol = clip.music_volume
                 fc_parts.append(f"[0:a]volume={orig_vol}[a0]")
-                fc_parts.append(f"[1:a]volume={music_vol},atrim=0:{duration},asetpts=PTS-STARTPTS[a1]")
+                fc_parts.append(f"[2:a]volume={music_vol},atrim=0:{duration},asetpts=PTS-STARTPTS[a1]")
                 fc_parts.append(f"[a0][a1]amix=inputs=2:duration=first[aout]")
             else:
                 orig_vol = clip.original_audio_volume
